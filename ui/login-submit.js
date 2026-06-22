@@ -43,6 +43,19 @@ function showError(msg) {
   el.style.display = 'flex'
 }
 
+function getSsoErrorMessage(code) {
+  const keyMap = {
+    sso_missing_code: 'loginSsoMissingCode',
+    sso_invalid_state: 'loginSsoInvalidState',
+    sso_expired: 'loginSsoExpired',
+    sso_mapping_denied: 'loginSsoMappingDenied',
+    sso_jit_disabled: 'loginSsoJitDisabled',
+    sso_missing_email: 'loginSsoMissingEmail',
+    sso_callback_failed: 'loginSsoCallbackFailed'
+  }
+  return t(keyMap[code] || 'loginSsoCallbackFailed')
+}
+
 async function initAuthProviders() {
   const localWrap = document.getElementById('localLoginWrap')
   const entraBtn = document.getElementById('entraLoginBtn')
@@ -67,16 +80,7 @@ function showErrorFromQuery() {
   const code = params.get('error')
   if (!code) return
 
-  const map = {
-    sso_missing_code: 'SSO-Login fehlgeschlagen: fehlender Callback-Code.',
-    sso_invalid_state: 'SSO-Login fehlgeschlagen: ungültiger Login-Status.',
-    sso_expired: 'SSO-Login fehlgeschlagen: Anfrage ist abgelaufen. Bitte erneut anmelden.',
-    sso_mapping_denied: 'SSO-Login abgelehnt: keine passende Berechtigungszuordnung gefunden.',
-    sso_jit_disabled: 'SSO-Login abgelehnt: automatische Benutzeranlage ist deaktiviert.',
-    sso_missing_email: 'SSO-Login fehlgeschlagen: E-Mail-Claim fehlt im Token.',
-    sso_callback_failed: 'SSO-Login fehlgeschlagen: Callback-Verarbeitung war nicht erfolgreich.'
-  }
-  showError(map[code] || 'SSO-Login fehlgeschlagen.')
+  showError(getSsoErrorMessage(code))
 }
 
 // Handles login submission for autark login (email + password) with optional 2FA (Totp)
@@ -100,6 +104,7 @@ async function submitLogin() {
     if (resp.ok) {
       // Persist session info
       localStorage.setItem('isms_current_user', data.username)
+      localStorage.setItem('isms_current_display_name', data.displayName || '')
       localStorage.setItem('isms_current_role', data.role)
       localStorage.setItem('isms_current_functions', JSON.stringify(data.functions || []))
       if (data.domain) localStorage.setItem('isms_current_domain', data.domain)
@@ -133,6 +138,7 @@ async function submitLogin() {
             const data2 = await retry.json()
             if (retry.ok) {
               localStorage.setItem('isms_current_user', data2.username)
+              localStorage.setItem('isms_current_display_name', data2.displayName || '')
               localStorage.setItem('isms_current_role', data2.role)
               localStorage.setItem('isms_current_functions', JSON.stringify(data2.functions || []))
               if (data2.domain) localStorage.setItem('isms_current_domain', data2.domain)

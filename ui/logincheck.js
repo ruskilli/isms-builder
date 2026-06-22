@@ -9,6 +9,7 @@ async function ensureLoginState() {
     }
     const data = await res.json()
     localStorage.setItem('isms_current_user', data.username)
+    localStorage.setItem('isms_current_display_name', data.displayName || '')
     localStorage.setItem('isms_current_role', data.role)
     localStorage.setItem('isms_current_functions', JSON.stringify(data.functions || []))
     if (data.domain) localStorage.setItem('isms_current_domain', data.domain)
