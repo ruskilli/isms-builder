@@ -123,10 +123,20 @@ Create a mapping file `data/entra-group-map.json`:
 - `domain`: Corporate entity/organizational unit name
 - `functions`: Array of role-specific functions (e.g., `["ciso"]`, `["dso"]`, etc.)
 
-**Conflict resolution (when user belongs to multiple mapped groups):**
-1. Highest role rank wins (based on role hierarchy)
-2. First matched group determines domain (explicit priority can be configured later)
-3. Functions are merged and de-duplicated
+**Multi-group resolution (when user belongs to multiple mapped groups):**
+
+When a user is in multiple Entra groups that are all mapped:
+
+1. **Role selection:** Highest role rank wins based on the role hierarchy table below
+   - Example: If user is in groups mapping to both `reader` (rank 1) and `admin` (rank 4), they get `admin`
+2. **Domain:** First matched group determines domain (can be explicit priority later)
+3. **Functions:** Merged from all matched groups and de-duplicated
+   - Example: If user is in groups mapping to `{functions: ["ciso"]}` and `{functions: ["dso"]}`, they get `["ciso", "dso"]`
+
+**Examples:**
+- User in group mapping to `editor` + group mapping to `admin` → Gets `admin` (rank 4 > rank 2)
+- User in two groups both mapping to `editor` → Gets `editor` with all functions from both groups merged
+- User in group mapping to `reader` + group mapping to `contentowner` → Gets `contentowner` (rank 3 > rank 1)
 
 ## Step 7: Configure Environment Variables
 
@@ -162,9 +172,75 @@ AUTH_ENTRA_STRICT_MAPPING=true        # true: deny login if no group mapping mat
 AUTH_ENTRA_REQUIRE_GROUPS=false       # true: require groups claim in token
 AUTH_ENTRA_DEFAULT_ROLE=reader        # Fallback role if permissive mode + no mapping
 AUTH_ENTRA_DEFAULT_DOMAIN=Global      # Fallback domain if permissive mode + no mapping
+
+# Debugging
+AUTH_ENTRA_DEBUG=false                # Enable detailed Entra callback logging
 ```
 
-## Step 8: Test SSO Flow
+## Step 8: Enable Debug Logging (Optional but Recommended)
+
+Debug logging helps troubleshoot group mapping and provisioning issues:
+
+### Enable Debug Logging
+
+```bash
+export AUTH_ENTRA_DEBUG=true
+npm start
+```
+
+When enabled, the server logs detailed information about each SSO callback:
+
+```
+[DEBUG] Entra callback - Starting OIDC callback validation
+[DEBUG] Entra callback - State validation: OK
+[DEBUG] Entra callback - Token exchange: OK
+[DEBUG] Entra callback - User email: john.smith@company.com
+[DEBUG] Entra callback - Groups in token: 19
+[DEBUG] Entra callback - Mapped groups from config: 2
+[DEBUG] Entra callback - Resolving grants...
+[DEBUG] Entra callback - Matched groups: ["652db330-99e7-4f68-8ddf-9e1473accd12", "b5c1e5d5-ec36-43b8-8928-105e5566b382"]
+[DEBUG] Entra callback - Selected role: admin (from highest-rank group)
+[DEBUG] Entra callback - JIT provisioning user: jsmith
+[DEBUG] Entra callback - User provisioned successfully
+```
+
+### Debug Log Output Reference
+
+| Log Line | What It Means | Action If Problem |
+|----------|---------------|-------------------|
+| `State validation: OK` | CSRF protection verified | Check time sync if fails |
+| `Token exchange: OK` | Successfully traded code for token | Check credentials if fails |
+| `Groups in token: N` | Count of all groups in Entra token | Normal even if high |
+| `Mapped groups from config: N` | Count of mapped groups in your config file | Should match entra-group-map.json |
+| `Matched groups: [...]` | Groups user is in that have mappings | Empty = "no matching permission" error |
+| `Selected role: admin` | Final role after multi-group resolution | Check role hierarchy if unexpected |
+| `User provisioned successfully` | JIT user created/updated | Check audit log if fails |
+
+### Common Debug Scenarios
+
+**User gets "no matching permission mapping found" error:**
+```
+[DEBUG] Entra callback - Groups in token: 19
+[DEBUG] Entra callback - Mapped groups from config: 2
+[DEBUG] Entra callback - Matched groups: []
+```
+→ User is in 19 Entra groups but none of the 2 in your mapping file. Add user's group to `entra-group-map.json`.
+
+**User gets unexpected role:**
+```
+[DEBUG] Entra callback - Matched groups: ["652db330-99e7-4f68-8ddf-9e1473accd12", "b5c1e5d5-ec36-43b8-8928-105e5566b382"]
+[DEBUG] Entra callback - Selected role: admin
+```
+→ Multi-group resolution is working. User is in multiple groups; highest rank (admin) is selected. Check role hierarchy table to understand why.
+
+**displayName not showing:**
+```
+[DEBUG] Entra callback - User email: john.smith@company.com
+[DEBUG] Entra callback - User displayName: null
+```
+→ Entra token missing `name` claim. Check token configuration in Step 4 includes `profile` scope.
+
+## Step 9-OLD: Test SSO Flow
 
 ### Local Testing
 
@@ -189,25 +265,47 @@ AUTH_ENTRA_DEFAULT_DOMAIN=Global      # Fallback domain if permissive mode + no 
 
 ### Troubleshooting Login Failures
 
-**Error: "SSO login fehlgeschlagen: fehlender Callback-Code"**
+**Error: "SSO login fehlgeschlagen: fehlender Callback-Code" (Missing callback code)**
 - Entra failed to redirect with authorization code
-- Check: Redirect URI registered in app matches exactly
+- Check: Redirect URI registered in app matches exactly (including trailing slash)
 - Check: Application credentials are correct
+- Check: Clock on server is synchronized (OIDC is time-sensitive)
 
-**Error: "SSO login fehlgeschlagen: ungültiger Login-Status"**
+**Error: "SSO login fehlgeschlagen: ungültiger Login-Status" (Invalid login state)**
 - State/nonce mismatch or transaction expired
 - Try again (transaction expires after 10 minutes)
+- Clear browser cookies if problem persists
 
-**Error: "SSO Login abgelehnt: keine passende Berechtigungszuordnung gefunden"**
-- Your user is not in any mapped Entra group
+**Error: "You are not yet assigned to a permission. Please contact your IT team or administrator."**
+- Your user is not in any mapped Entra group (strict mapping mode)
 - Solution:
-  1. Check user's group membership in Entra AD
-  2. Add the group to `entra-group-map.json` with appropriate role mapping
-  3. User must sign out and sign in again
+  1. Enable `AUTH_ENTRA_DEBUG=true` and check debug logs for "Matched groups: []"
+  2. Find your user's Entra group Object IDs (use Azure Portal or Azure CLI)
+  3. Add the group to `entra-group-map.json` with appropriate role mapping:
+     ```json
+     {
+       "your-group-object-id": {
+         "role": "editor",
+         "domain": "Global",
+         "functions": []
+       }
+     }
+     ```
+  4. Restart application: `npm restart`
+  5. User must sign out and sign in again
 
-**Error: "SSO login fehlgeschlagen: E-Mail-Claim fehlt im Token"**
+**Error: "SSO login fehlgeschlagen: E-Mail-Claim fehlt im Token" (Missing email claim)**
 - User's Entra profile missing email
 - Fix: Ensure user has email address in Entra AD profile
+- Check: Email scope included in `AUTH_ENTRA_SCOPE` in `.env`
+
+**Group overage error or "too many groups":**
+- If user is in 200+ Entra groups, Entra may omit groups from token ("group overage")
+- Symptoms: User gets "no matching permission mapping found" even after adding group
+- Solution:
+  - Check debug logs for `_claim_names` or `_claim_sources` in token (indicates overage)
+  - Use Azure AD app settings to restrict which groups are included in SSO app
+  - Or assign only needed groups to ISMS Builder app in Azure AD
 
 ### Manual Testing with Test Claims
 
@@ -232,7 +330,8 @@ Then callback will use these claims instead of querying Entra.
 1. After first SSO login, verify the user was created:
    - Admin console: **Users** tab
    - Check that user has correct `role`, `domain`, `functions`
-   - Check that `authSource` shows `entra`
+   - User's full name (displayName) should appear in the top-right corner after login
+   - Verify data in [data/rbac_users.json](../data/rbac_users.json): `authSource` shows `"entra"`, `displayName` matches Entra profile
 
 2. Test permission inheritance:
    - Log in as SSO user
@@ -240,7 +339,49 @@ Then callback will use these claims instead of querying Entra.
    - Log out, log in as local user with different role
    - Verify permission scopes are separate
 
-## Step 10: Manage Group Mappings
+### displayName Provisioning
+
+When a user logs in via Entra SSO:
+- The user's `name` claim from the Entra ID token is stored as `displayName` in ISMS Builder
+- This name appears in the top-right user menu (instead of username)
+- Is included in audit logs and user administration UI
+- Persists across login sessions in localStorage
+
+If `displayName` is not appearing:
+- Ensure user's Entra profile has a full name configured
+- Check that `openid profile` scopes are included in `AUTH_ENTRA_SCOPE`
+- Enable debug logging to verify `name` claim is in token (see Debug Logging section below)
+
+## Step 10: Monitor and Troubleshoot Active Sessions
+
+### Checking Active User Sessions
+
+In Admin Console → **Users** tab, you can view:
+- `username`: User's login name
+- `email`: User's email address
+- `role`: Their assigned role from SSO group mapping
+- `domain`: Their organizational unit
+- `functions`: Assigned functions (ciso, dso, etc.)
+
+For SSO login history details (authSource, lastSsoLoginAt), check [data/rbac_users.json](../data/rbac_users.json) directly.
+
+### Checking Login Audit Trail
+
+Admin Console → **Audit Log** → Filter by:
+- `action: "login"`
+- `authSource: "entra"`
+
+Shows which Entra users logged in and when.
+
+### Checking Provisioning Issues
+
+If user login fails at provisioning step (rare):
+- Enable `AUTH_ENTRA_DEBUG=true`
+- Check server logs for `[DEBUG] JIT provisioning...` messages
+- Verify user record was created in Admin Console → Users
+- Check audit log for provisioning error details
+
+## Step 11: Manage Group Mappings
 
 ### Update Existing Mappings
 

@@ -13,7 +13,17 @@ curl -s http://localhost:3000/auth/providers | jq .
 
 ### View recent SSO logins
 
-Admin console → **Audit Log** → Filter by `action: login` and `authSource: entra`
+**Method 1:** Check user records for `lastSsoLoginAt` timestamp:
+```bash
+grep -A2 "lastSsoLoginAt" data/rbac_users.json | head -20
+```
+
+**Method 2:** Audit log ([data/audit-log.json](../data/audit-log.json)) currently tracks create/update/delete/export/settings but NOT login events. Login history is only stored per-user in `rbac_users.json`.
+
+For complete SSO session tracking, consider:
+- Query `lastSsoLoginAt` field directly in RBAC store
+- Add login event logging to audit trail (not yet implemented)
+- Monitor server logs with `AUTH_ENTRA_DEBUG=true` for real-time callback details
 
 ### Test SSO callback (development)
 
@@ -70,8 +80,7 @@ npm start
    ```bash
    az ad group member list --group "your-group-name" --query "[?displayName=='username']"
    ```
-3. Check ISMS Builder audit log for specific error
-4. Check Azure AD sign-in logs for Entra-side errors
+3. Check Azure AD sign-in logs for Entra-side errors
 
 ### A user has wrong permissions after SSO login
 
@@ -118,13 +127,11 @@ npm restart
 - [ ] Client secret stored in secure vault (e.g., Azure Key Vault, HashiCorp Vault)
 - [ ] Group mappings reviewed quarterly
 - [ ] Rotation of client secret every 6-12 months
-- [ ] Audit log monitored for failed login attempts
 - [ ] Break-glass local admin account exists with strong password
 
 ## Monitoring Alerts
 
 Set up alerts for:
-- Multiple failed SSO logins from same user
 - Users gaining elevated roles (auditor, contentowner, admin)
 - Group mapping changes (via config monitoring)
 - Client secret expiration (set calendar reminder)
