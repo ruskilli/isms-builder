@@ -195,6 +195,7 @@ tests/              — Jest + Supertest (176 tests, --runInBand)
 ```
 
 - **Auth:** JWT cookie (`sm_session`), bcrypt passwords, TOTP 2FA (enforceable org-wide)
+  - **SSO:** Hybrid local + **Microsoft Entra ID** with OpenID Connect and JIT provisioning — see [`docs/entra-sso-setup.md`](docs/entra-sso-setup.md)
 - **RBAC:** `reader` → `editor` / `dept_head` → `contentowner` / `auditor` → `admin`
 - **Persistence:** JSON files (default/demo) or SQLite via `better-sqlite3`
 - **AI:** Optional local Ollama (nomic-embed-text); keyword search always available as fallback
@@ -218,6 +219,17 @@ npm test -- --verbose     # with test names
 ```
 
 Tests use an isolated temp directory — no production data is touched.
+
+---
+
+## Documentation & Setup Guides
+
+| Guide | Purpose |
+|---|---|
+| [`docs/entra-sso-setup.md`](docs/entra-sso-setup.md) | **Entra ID SSO setup** — register app in Azure, find group IDs, configure JIT provisioning, test hybrid login |
+| [`docs/entra-sso-operations.md`](docs/entra-sso-operations.md) | **Day-to-day SSO operations** — quick commands, troubleshooting, group management, security checks |
+| [`docs/admin-console.md`](docs/admin-console.md) | Admin dashboard features — users, audit log, backups, 2FA, settings |
+| [`docs/ISMS-build-documentation.md`](docs/ISMS-build-documentation.md) | Full platform documentation by module |
 
 ---
 
