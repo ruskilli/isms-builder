@@ -87,6 +87,9 @@ function getCurrentRole() {
 function getCurrentUser() {
   return localStorage.getItem('isms_current_user') || 'user'
 }
+function getCurrentDisplayName() {
+  return localStorage.getItem('isms_current_display_name') || ''
+}
 function getCurrentFunctions() {
   try { return JSON.parse(localStorage.getItem('isms_current_functions') || '[]') } catch { return [] }
 }
@@ -463,15 +466,16 @@ async function init() {
 
   // ── Topbar: User anzeigen ──
   const user = getCurrentUser()
+  const displayName = getCurrentDisplayName()
   const role = getCurrentRole()
   const initial = ((user.split('@')[0] || user)[0] || '?').toUpperCase()
 
   const setAvatar = (id, text) => { const el = dom(id); if (el) el.textContent = text }
   setAvatar('userAvatarEl', initial)
   setAvatar('userAvatarDropdown', initial)
-  const shortName = user.split('@')[0] || user
+  const shortName = displayName || user.split('@')[0] || user
   if (dom('userDisplayName'))  dom('userDisplayName').textContent  = shortName
-  if (dom('userDropdownName')) dom('userDropdownName').textContent = user
+  if (dom('userDropdownName')) dom('userDropdownName').textContent = displayName || user
   if (dom('userDropdownRole')) dom('userDropdownRole').textContent = role
 
   // ── Topbar: User-Dropdown-Events ──
@@ -509,6 +513,7 @@ async function init() {
       if (!who.has2FA) _show2FAHint(true)
       // Funktionen aus Server-Response aktualisieren (evtl. seit Login geändert)
       const fns = who.functions || []
+      if (who.displayName) localStorage.setItem('isms_current_display_name', who.displayName)
       localStorage.setItem('isms_current_functions', JSON.stringify(fns))
       renderFunctionBadges(fns)
     }
@@ -5283,6 +5288,7 @@ async function adminLoadUsers() {
         <tr>
           <th>${t('audit_resourceUser')}</th>
           <th>${t('admin_email')}</th>
+          <th>${t('admin_authSource')}</th>
           <th>${t('admin_role')}</th>
           <th>${t('admin_functions')}</th>
           <th>${t('admin_domain')}</th>
@@ -5294,10 +5300,14 @@ async function adminLoadUsers() {
           const fns = (u.functions || []).map(f =>
             `<span class="badge" style="background:var(--color-B75,#e3effe);color:var(--color-B400,#0052cc);margin:1px 2px;font-size:11px;">${escHtml(fnLabel(f))}</span>`
           ).join('') || '<span style="color:var(--text-subtle);font-size:12px;">—</span>'
+          const authBadge = u.authSource === 'entra' 
+            ? '<span class="badge" style="background:var(--color-P75,#f3e8ff);color:var(--color-P400,#8b5cf6);"><i class="ph ph-lock-key"></i> SSO</span>'
+            : '<span style="font-size:11px;color:var(--text-subtle);">Local</span>'
           return `
           <tr>
             <td><strong>${escHtml(u.username)}</strong></td>
             <td>${escHtml(u.email || '—')}</td>
+            <td>${authBadge}</td>
             <td><span class="badge role-badge-${u.role}">${u.role}</span></td>
             <td style="max-width:220px;">${fns}</td>
             <td>${escHtml(u.domain || '—')}</td>
@@ -5320,11 +5330,18 @@ async function adminLoadUsers() {
 function openUserModal(user) {
   // user may come from JSON.stringify in an onclick attribute, so it might be a parsed object
   const isEdit = !!user
+  const isSsoUser = user?.authSource === 'entra'
   const roleOpts = ROLES_LIST.map(r =>
     `<option value="${r.id}" ${user?.role === r.id ? 'selected' : ''}>${r.label}</option>`
   ).join('')
 
   document.getElementById('userEditModal')?.remove()
+  const ssoWarning = isSsoUser ? `
+    <div style="padding:10px;background:#fef3c7;border-left:4px solid #f59e0b;border-radius:3px;margin:0 0 12px 0;font-size:12px;color:#78350f;">
+      <i class="ph ph-warning" style="margin-right:6px;"></i>
+      ${t('admin_ssoUserWarning')}
+    </div>
+  ` : ''
   const html = `
     <div id="userEditModal" class="modal" style="visibility:visible;">
       <div class="modal-content">
@@ -5338,6 +5355,7 @@ function openUserModal(user) {
           </button>
         </div>
         <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+          ${ssoWarning}
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
             <div>
               <label class="form-label">${t('admin_username')} *</label>
