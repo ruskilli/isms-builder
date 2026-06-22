@@ -101,6 +101,7 @@ function getAllUsers() {
   return Object.values(USERS).map(u => ({
     username: u.username,
     email: u.email,
+    displayName: u.displayName || '',
     sections: u.sections || [],
     domain: u.domain,
     role: u.role,
@@ -148,6 +149,7 @@ function ensureUniqueUsername(base) {
 }
 
 async function upsertExternalUser({ username, email, domain, role, functions, externalIssuer, externalId, displayName }) {
+  const syncMode = process.env.AUTH_ENTRA_JIT_SYNC_MODE || 'create-only'
   let targetUsername = username
   if (!targetUsername) {
     targetUsername = getUsernameByExternalId(externalIssuer, externalId)
@@ -157,6 +159,7 @@ async function upsertExternalUser({ username, email, domain, role, functions, ex
 
   const existing = USERS[targetUsername]
   if (!existing) {
+    // New user: always create with SSO details
     const randomPassword = `${Math.random().toString(36).slice(2)}${Date.now()}`
     const passwordHash = await bcrypt.hash(randomPassword, BCRYPT_ROUNDS)
     USERS[targetUsername] = {
@@ -178,15 +181,22 @@ async function upsertExternalUser({ username, email, domain, role, functions, ex
     return getAllUsers().find(u => u.username === targetUsername)
   }
 
+  // Existing user: respect sync mode
+  existing.lastSsoLoginAt = new Date().toISOString()
   existing.email = email || existing.email || ''
   existing.displayName = displayName || existing.displayName || ''
-  existing.domain = domain || existing.domain || 'Global'
-  existing.role = role || existing.role || 'reader'
-  existing.functions = Array.isArray(functions) ? functions : (existing.functions || [])
   existing.authSource = 'entra'
   existing.externalIssuer = externalIssuer || existing.externalIssuer || ''
   existing.externalId = externalId || existing.externalId || ''
-  existing.lastSsoLoginAt = new Date().toISOString()
+
+  if (syncMode === 'create-and-update') {
+    // Update role, domain, functions from Entra on every login
+    existing.domain = domain || existing.domain || 'Global'
+    existing.role = role || existing.role || 'reader'
+    existing.functions = Array.isArray(functions) ? functions : (existing.functions || [])
+  }
+  // If 'create-only': don't update role/domain/functions (admin edits persist)
+
   saveUsers(USERS)
   return getAllUsers().find(u => u.username === targetUsername)
 }

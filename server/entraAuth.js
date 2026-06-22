@@ -12,6 +12,23 @@ function boolEnv(name, fallback) {
   return String(raw).toLowerCase() === 'true'
 }
 
+function debugEnabled() {
+  return boolEnv('AUTH_ENTRA_DEBUG', false) || boolEnv('AUTH_ENTRA_DEBUG_LOGGING', false)
+}
+
+function debugLog(message, details) {
+  if (!debugEnabled()) return
+  if (details === undefined) {
+    console.log(`[entra-debug] ${message}`)
+    return
+  }
+  try {
+    console.log(`[entra-debug] ${message}`, details)
+  } catch {
+    console.log(`[entra-debug] ${message}`)
+  }
+}
+
 function base64url(input) {
   return Buffer.from(input)
     .toString('base64')
@@ -80,7 +97,7 @@ function getConfig() {
     strictMapping: boolEnv('AUTH_ENTRA_STRICT_MAPPING', true),
     requireGroups: boolEnv('AUTH_ENTRA_REQUIRE_GROUPS', false),
     jitEnabled: boolEnv('AUTH_ENTRA_JIT_ENABLED', true),
-    syncMode: process.env.AUTH_ENTRA_JIT_SYNC_MODE || 'create-and-update',
+    syncMode: process.env.AUTH_ENTRA_JIT_SYNC_MODE || 'create-only',
     defaultRole: process.env.AUTH_ENTRA_DEFAULT_ROLE || 'reader',
     defaultDomain: process.env.AUTH_ENTRA_DEFAULT_DOMAIN || 'Global'
   }
@@ -89,7 +106,16 @@ function getConfig() {
 function getGroupMap() {
   const inline = process.env.AUTH_ENTRA_GROUP_MAP_JSON
   if (inline) {
-    try { return JSON.parse(inline) } catch { return {} }
+    try {
+      const parsed = JSON.parse(inline)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        if (parsed.groups && typeof parsed.groups === 'object') return parsed.groups
+        if (parsed.example_groups && typeof parsed.example_groups === 'object') return parsed.example_groups
+      }
+      return parsed
+    } catch {
+      return {}
+    }
   }
 
   const filePath = process.env.AUTH_ENTRA_MAPPING_FILE
@@ -97,7 +123,12 @@ function getGroupMap() {
 
   try {
     const absolute = path.isAbsolute(filePath) ? filePath : path.join(process.cwd(), filePath)
-    return JSON.parse(fs.readFileSync(absolute, 'utf8'))
+    const parsed = JSON.parse(fs.readFileSync(absolute, 'utf8'))
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if (parsed.groups && typeof parsed.groups === 'object') return parsed.groups
+      if (parsed.example_groups && typeof parsed.example_groups === 'object') return parsed.example_groups
+    }
+    return parsed
   } catch {
     return {}
   }
@@ -108,10 +139,26 @@ function resolveGrants(claims, cfg) {
   const groups = Array.isArray(claims.groups) ? claims.groups : []
   const hasOverage = !!(claims._claim_names && claims._claim_names.groups)
 
+  debugLog('resolveGrants input', {
+    issuer: claims.iss || '',
+    sub: claims.sub || '',
+    email: claims.preferred_username || claims.email || '',
+    groups,
+    groupCount: groups.length,
+    hasOverage,
+    strictMapping: cfg.strictMapping,
+    requireGroups: cfg.requireGroups,
+    jitEnabled: cfg.jitEnabled,
+    syncMode: cfg.syncMode,
+    mappingKeys: Object.keys(mapping)
+  })
+
   if (hasOverage && cfg.strictMapping) {
+    debugLog('resolveGrants rejected due to group overage')
     return { error: 'GROUP_OVERAGE', role: null, domain: null, functions: [] }
   }
   if (cfg.requireGroups && groups.length === 0 && cfg.strictMapping) {
+    debugLog('resolveGrants rejected because groups are required but missing')
     return { error: 'GROUPS_REQUIRED', role: null, domain: null, functions: [] }
   }
 
@@ -119,8 +166,23 @@ function resolveGrants(claims, cfg) {
     .filter(groupId => mapping[groupId])
     .map(groupId => ({ groupId, grants: mapping[groupId] }))
 
+  debugLog('resolveGrants matches', {
+    matchedGroups: matches.map(m => m.groupId),
+    matchedRoles: matches.map(m => ({ groupId: m.groupId, role: m.grants.role, domain: m.grants.domain, functions: m.grants.functions }))
+  })
+
   if (matches.length === 0) {
-    if (cfg.strictMapping) return { error: 'NO_MAPPING', role: null, domain: null, functions: [] }
+    if (cfg.strictMapping) {
+      debugLog('resolveGrants rejected because no mapped group matched', {
+        groups,
+        mappingKeys: Object.keys(mapping)
+      })
+      return { error: 'NO_MAPPING', role: null, domain: null, functions: [] }
+    }
+    debugLog('resolveGrants fell back to default grants', {
+      role: cfg.defaultRole,
+      domain: cfg.defaultDomain
+    })
     return { error: null, role: cfg.defaultRole, domain: cfg.defaultDomain, functions: [] }
   }
 
@@ -138,7 +200,15 @@ function resolveGrants(claims, cfg) {
   for (const m of sorted) {
     for (const fn of (Array.isArray(m.grants.functions) ? m.grants.functions : [])) fnSet.add(fn)
   }
-  return { error: null, role, domain, functions: [...fnSet] }
+  const functions = [...fnSet]
+  debugLog('resolveGrants selected grants', {
+    selectedGroup: top.groupId,
+    role,
+    domain,
+    functions,
+    matchedGroups: sorted.map(m => m.groupId)
+  })
+  return { error: null, role, domain, functions }
 }
 
 function usernameFromClaims(claims) {
@@ -154,7 +224,14 @@ function usernameFromClaims(claims) {
 
 async function getClaimsFromEntra(req, tx, cfg) {
   if (process.env.NODE_ENV === 'test' && process.env.AUTH_ENTRA_TEST_CLAIMS_JSON) {
-    return JSON.parse(process.env.AUTH_ENTRA_TEST_CLAIMS_JSON)
+    const claims = JSON.parse(process.env.AUTH_ENTRA_TEST_CLAIMS_JSON)
+    debugLog('using test claims', {
+      issuer: claims.iss || '',
+      sub: claims.sub || '',
+      email: claims.preferred_username || claims.email || '',
+      groups: Array.isArray(claims.groups) ? claims.groups : []
+    })
+    return claims
   }
 
   const code = req.query.code
@@ -185,6 +262,13 @@ async function getClaimsFromEntra(req, tx, cfg) {
     issuer: cfg.issuer,
     audience: cfg.clientId,
     nonce: tx.nonce
+  })
+  debugLog('verified Entra token claims', {
+    issuer: payload.iss || '',
+    sub: payload.sub || '',
+    email: payload.preferred_username || payload.email || '',
+    groups: Array.isArray(payload.groups) ? payload.groups : [],
+    hasOverage: !!(payload._claim_names && payload._claim_names.groups)
   })
   return payload
 }
@@ -220,6 +304,8 @@ function createTransaction() {
 
 module.exports = {
   boolEnv,
+  debugEnabled,
+  debugLog,
   getConfig,
   createTransaction,
   packTx,
