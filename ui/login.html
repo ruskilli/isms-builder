@@ -329,35 +329,41 @@
     <h2 data-i18n="loginWelcome">Willkommen zurück</h2>
     <p data-i18n="loginSubtitle">Melde dich mit deinen ISMS-Zugangsdaten an.</p>
 
-    <div class="form-group">
-      <label for="email" data-i18n="loginEmail">E-Mail-Adresse</label>
-      <div class="input-wrap">
-        <i class="ph ph-envelope input-icon"></i>
-        <input id="email" type="email" data-i18n-placeholder="loginEmailPh" placeholder="name@beispiel.de" autocomplete="email" />
+    <div id="localLoginWrap">
+      <div class="form-group">
+        <label for="email" data-i18n="loginEmail">E-Mail-Adresse</label>
+        <div class="input-wrap">
+          <i class="ph ph-envelope input-icon"></i>
+          <input id="email" type="email" data-i18n-placeholder="loginEmailPh" placeholder="name@beispiel.de" autocomplete="email" />
+        </div>
       </div>
-    </div>
 
-    <div class="form-group">
-      <label for="password" data-i18n="loginPassword">Passwort</label>
-      <div class="input-wrap">
-        <i class="ph ph-lock-simple input-icon"></i>
-        <input id="password" type="password" data-i18n-placeholder="loginPasswordPh" placeholder="Passwort" autocomplete="current-password" />
+      <div class="form-group">
+        <label for="password" data-i18n="loginPassword">Passwort</label>
+        <div class="input-wrap">
+          <i class="ph ph-lock-simple input-icon"></i>
+          <input id="password" type="password" data-i18n-placeholder="loginPasswordPh" placeholder="Passwort" autocomplete="current-password" />
+        </div>
       </div>
-    </div>
 
-    <div id="totp-area" class="form-group">
-      <p class="totp-hint"><i class="ph ph-device-mobile"></i> <span data-i18n="loginTotpHint">Gib den 6-stelligen Code aus deiner Authenticator-App ein.</span></p>
-      <div class="input-wrap">
-        <i class="ph ph-keyhole input-icon"></i>
-        <input id="totp-input" type="text" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="one-time-code" />
+      <div id="totp-area" class="form-group">
+        <p class="totp-hint"><i class="ph ph-device-mobile"></i> <span data-i18n="loginTotpHint">Gib den 6-stelligen Code aus deiner Authenticator-App ein.</span></p>
+        <div class="input-wrap">
+          <i class="ph ph-keyhole input-icon"></i>
+          <input id="totp-input" type="text" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="one-time-code" />
+        </div>
+        <button class="btn-login" id="totp-submit" style="margin-top:10px;">
+          <i class="ph ph-sign-in"></i> <span data-i18n="loginTotp">Mit 2FA anmelden</span>
+        </button>
       </div>
-      <button class="btn-login" id="totp-submit" style="margin-top:10px;">
-        <i class="ph ph-sign-in"></i> <span data-i18n="loginTotp">Mit 2FA anmelden</span>
+
+      <button class="btn-login" id="loginBtn">
+        <i class="ph ph-sign-in"></i> <span data-i18n="loginBtn">Anmelden</span>
       </button>
     </div>
 
-    <button class="btn-login" id="loginBtn">
-      <i class="ph ph-sign-in"></i> <span data-i18n="loginBtn">Anmelden</span>
+    <button class="btn-login" id="entraLoginBtn" style="display:none;margin-top:12px;background:#2f2f2f;border:1px solid #4f4f4f;">
+      <i class="ph ph-microsoft-logo"></i> <span>Anmelden mit Microsoft</span>
     </button>
 
     <div id="error-msg" style="display:none;">

@@ -120,6 +120,77 @@ function getUsernameByEmail(email) {
   return found ? found.username : null
 }
 
+function getUsernameByExternalId(externalIssuer, externalId) {
+  if (!externalIssuer || !externalId) return null
+  const found = Object.values(USERS).find(
+    u => u.externalIssuer === externalIssuer && u.externalId === externalId
+  )
+  return found ? found.username : null
+}
+
+function buildFallbackUsername(email) {
+  const local = String(email || 'sso.user').split('@')[0].toLowerCase()
+  const cleaned = local
+    .replace(/[^a-z0-9._-]+/g, '.')
+    .replace(/\.+/g, '.')
+    .replace(/^\.|\.$/g, '')
+    .slice(0, 40)
+  return cleaned || 'sso.user'
+}
+
+function ensureUniqueUsername(base) {
+  if (!USERS[base]) return base
+  for (let i = 2; i < 10000; i++) {
+    const candidate = `${base}.${i}`
+    if (!USERS[candidate]) return candidate
+  }
+  return `${base}.${Date.now()}`
+}
+
+async function upsertExternalUser({ username, email, domain, role, functions, externalIssuer, externalId, displayName }) {
+  let targetUsername = username
+  if (!targetUsername) {
+    targetUsername = getUsernameByExternalId(externalIssuer, externalId)
+      || getUsernameByEmail(email)
+      || ensureUniqueUsername(buildFallbackUsername(email))
+  }
+
+  const existing = USERS[targetUsername]
+  if (!existing) {
+    const randomPassword = `${Math.random().toString(36).slice(2)}${Date.now()}`
+    const passwordHash = await bcrypt.hash(randomPassword, BCRYPT_ROUNDS)
+    USERS[targetUsername] = {
+      username: targetUsername,
+      email: email || '',
+      displayName: displayName || '',
+      domain: domain || 'Global',
+      role: role || 'reader',
+      functions: Array.isArray(functions) ? functions : [],
+      passwordHash,
+      totpSecret: '',
+      sections: [],
+      authSource: 'entra',
+      externalIssuer: externalIssuer || '',
+      externalId: externalId || '',
+      lastSsoLoginAt: new Date().toISOString()
+    }
+    saveUsers(USERS)
+    return getAllUsers().find(u => u.username === targetUsername)
+  }
+
+  existing.email = email || existing.email || ''
+  existing.displayName = displayName || existing.displayName || ''
+  existing.domain = domain || existing.domain || 'Global'
+  existing.role = role || existing.role || 'reader'
+  existing.functions = Array.isArray(functions) ? functions : (existing.functions || [])
+  existing.authSource = 'entra'
+  existing.externalIssuer = externalIssuer || existing.externalIssuer || ''
+  existing.externalId = externalId || existing.externalId || ''
+  existing.lastSsoLoginAt = new Date().toISOString()
+  saveUsers(USERS)
+  return getAllUsers().find(u => u.username === targetUsername)
+}
+
 // Secret speichern (unverified) — wird von 2faSetup.js aufgerufen
 function setUserTotpSecret(username, secret) {
   if (!USERS[username]) return null
@@ -185,10 +256,12 @@ module.exports = {
   getAllUsers,
   getUserByUsername,
   getUsernameByEmail,
+  getUsernameByExternalId,
   getUsersByFunction,
   setUserTotpSecret,
   confirmTotpVerified,
   createUser,
   updateUser,
-  deleteUser
+  deleteUser,
+  upsertExternalUser
 }

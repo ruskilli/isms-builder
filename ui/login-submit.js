@@ -43,6 +43,42 @@ function showError(msg) {
   el.style.display = 'flex'
 }
 
+async function initAuthProviders() {
+  const localWrap = document.getElementById('localLoginWrap')
+  const entraBtn = document.getElementById('entraLoginBtn')
+
+  try {
+    const res = await fetch('/auth/providers')
+    const providers = res.ok ? await res.json() : { local: true, entra: false }
+
+    if (localWrap) localWrap.style.display = providers.local ? '' : 'none'
+    if (entraBtn) {
+      entraBtn.style.display = providers.entra ? 'flex' : 'none'
+      entraBtn.onclick = () => { window.location.href = '/auth/entra/login' }
+    }
+  } catch {
+    if (localWrap) localWrap.style.display = ''
+    if (entraBtn) entraBtn.style.display = 'none'
+  }
+}
+
+function showErrorFromQuery() {
+  const params = new URLSearchParams(window.location.search)
+  const code = params.get('error')
+  if (!code) return
+
+  const map = {
+    sso_missing_code: 'SSO-Login fehlgeschlagen: fehlender Callback-Code.',
+    sso_invalid_state: 'SSO-Login fehlgeschlagen: ungültiger Login-Status.',
+    sso_expired: 'SSO-Login fehlgeschlagen: Anfrage ist abgelaufen. Bitte erneut anmelden.',
+    sso_mapping_denied: 'SSO-Login abgelehnt: keine passende Berechtigungszuordnung gefunden.',
+    sso_jit_disabled: 'SSO-Login abgelehnt: automatische Benutzeranlage ist deaktiviert.',
+    sso_missing_email: 'SSO-Login fehlgeschlagen: E-Mail-Claim fehlt im Token.',
+    sso_callback_failed: 'SSO-Login fehlgeschlagen: Callback-Verarbeitung war nicht erfolgreich.'
+  }
+  showError(map[code] || 'SSO-Login fehlgeschlagen.')
+}
+
 // Handles login submission for autark login (email + password) with optional 2FA (Totp)
 async function submitLogin() {
   const emailEl = document.getElementById('email')
@@ -123,4 +159,6 @@ async function submitLogin() {
 document.addEventListener('DOMContentLoaded', () => {
   const btn = document.getElementById('loginBtn')
   if (btn) btn.addEventListener('click', (e) => { e.preventDefault(); submitLogin() })
+  initAuthProviders()
+  showErrorFromQuery()
 })

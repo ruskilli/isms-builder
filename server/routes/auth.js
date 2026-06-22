@@ -5,6 +5,7 @@ const router = express.Router()
 const fs = require('fs')
 const path = require('path')
 const { requireAuth, authorize, signToken, getSessionFromReq } = require('../auth')
+const entraAuth = require('../entraAuth')
 
 const DATA_DIR       = process.env.DATA_DIR || path.join(__dirname, '../../data')
 const FLAG_FILE      = path.join(DATA_DIR, '.demo_reset_done')
@@ -34,8 +35,106 @@ router.get('/auth/demo-lang-needed', (req, res) => {
   res.json({ needed: !fs.existsSync(DEMO_LANG_FILE) })
 })
 
+// ── Auth Provider Discovery (öffentlich) ──
+router.get('/auth/providers', (req, res) => {
+  const cfg = entraAuth.getConfig()
+  res.json({ local: cfg.localEnabled, entra: cfg.enabled })
+})
+
+// ── Entra SSO Login Start ──
+router.get('/auth/entra/login', async (req, res) => {
+  const cfg = entraAuth.getConfig()
+  if (!cfg.enabled) return res.status(404).json({ error: 'Entra auth disabled' })
+  if (!cfg.clientId || !cfg.redirectUri) return res.status(500).json({ error: 'Entra auth misconfigured' })
+
+  const tx = entraAuth.createTransaction()
+  const txCookie = entraAuth.packTx(tx)
+  res.cookie('sm_oidc', txCookie, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 10 * 60 * 1000
+  })
+  res.redirect(entraAuth.buildAuthUrl(tx, cfg))
+})
+
+// ── Entra SSO Callback + JIT ──
+router.get('/auth/entra/callback', async (req, res) => {
+  const cfg = entraAuth.getConfig()
+  if (!cfg.enabled) return res.status(404).json({ error: 'Entra auth disabled' })
+
+  const state = req.query.state
+  const code = req.query.code
+  if (!state || !code) return res.redirect('/ui/login.html?error=sso_missing_code')
+
+  const rawTx = entraAuth.readCookie(req, 'sm_oidc')
+  const tx = entraAuth.unpackTx(rawTx)
+  if (!tx || !tx.state || tx.state !== state) {
+    res.clearCookie('sm_oidc', { path: '/' })
+    return res.redirect('/ui/login.html?error=sso_invalid_state')
+  }
+  if (Date.now() - Number(tx.createdAt || 0) > 10 * 60 * 1000) {
+    res.clearCookie('sm_oidc', { path: '/' })
+    return res.redirect('/ui/login.html?error=sso_expired')
+  }
+
+  try {
+    const claims = await entraAuth.getClaimsFromEntra(req, tx, cfg)
+    const grants = entraAuth.resolveGrants(claims, cfg)
+    if (grants.error) {
+      res.clearCookie('sm_oidc', { path: '/' })
+      return res.redirect('/ui/login.html?error=sso_mapping_denied')
+    }
+    if (!cfg.jitEnabled) {
+      res.clearCookie('sm_oidc', { path: '/' })
+      return res.redirect('/ui/login.html?error=sso_jit_disabled')
+    }
+
+    const rbac = require('../rbacStore')
+    const email = claims.preferred_username || claims.email || ''
+    if (!email) {
+      res.clearCookie('sm_oidc', { path: '/' })
+      return res.redirect('/ui/login.html?error=sso_missing_email')
+    }
+
+    const baseUsername = entraAuth.usernameFromClaims(claims)
+    const existingByExternal = rbac.getUsernameByExternalId(claims.iss || '', claims.sub || '')
+    const existingByEmail = rbac.getUsernameByEmail(email)
+    const targetUsername = existingByExternal || existingByEmail || baseUsername
+
+    const user = await rbac.upsertExternalUser({
+      username: targetUsername,
+      email,
+      domain: grants.domain,
+      role: grants.role,
+      functions: grants.functions,
+      externalIssuer: claims.iss || '',
+      externalId: claims.sub || '',
+      displayName: claims.name || ''
+    })
+
+    const token = signToken({
+      username: user.username,
+      role: user.role,
+      domain: user.domain,
+      functions: user.functions || []
+    })
+    res.cookie('sm_session', token, { httpOnly: true, sameSite: 'strict', path: '/' })
+    res.clearCookie('sm_oidc', { path: '/' })
+    res.redirect('/ui/index.html')
+  } catch (e) {
+    res.clearCookie('sm_oidc', { path: '/' })
+    res.redirect('/ui/login.html?error=sso_callback_failed')
+  }
+})
+
 // Login
 router.post('/login', async (req, res) => {
+  const cfg = entraAuth.getConfig()
+  if (!cfg.localEnabled) {
+    return res.status(403).json({ error: 'Local login disabled' })
+  }
+
   const { email, username: usernameField, password, totp } = req.body || {}
   const rbac = require('../rbacStore')
 
