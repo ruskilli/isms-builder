@@ -46,7 +46,6 @@ data/embeddings.json
 data/rbac_users.json.bak*
 data/.demo_reset_done
 data/.demo_lang_set
-data/entra-group-map.json
 
 # Uploaded binary files (not tracked in git)
 data/template-files/
@@ -80,4 +79,3 @@ demo-management/
 docs/private/
 landing/
 data/entra-group-map.json
-docs/entra-sso-setup.md
