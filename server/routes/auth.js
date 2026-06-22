@@ -6,6 +6,7 @@ const fs = require('fs')
 const path = require('path')
 const { requireAuth, authorize, signToken, getSessionFromReq } = require('../auth')
 const entraAuth = require('../entraAuth')
+const auditStore = require('../db/auditStore')
 
 const DATA_DIR       = process.env.DATA_DIR || path.join(__dirname, '../../data')
 const FLAG_FILE      = path.join(DATA_DIR, '.demo_reset_done')
@@ -63,6 +64,12 @@ router.get('/auth/entra/callback', async (req, res) => {
   const cfg = entraAuth.getConfig()
   if (!cfg.enabled) return res.status(404).json({ error: 'Entra auth disabled' })
 
+  entraAuth.debugLog('callback received', {
+    hasState: !!req.query.state,
+    hasCode: !!req.query.code,
+    cookiePresent: !!entraAuth.readCookie(req, 'sm_oidc')
+  })
+
   const state = req.query.state
   const code = req.query.code
   if (!state || !code) return res.redirect('/ui/login.html?error=sso_missing_code')
@@ -71,10 +78,18 @@ router.get('/auth/entra/callback', async (req, res) => {
   const tx = entraAuth.unpackTx(rawTx)
   if (!tx || !tx.state || tx.state !== state) {
     res.clearCookie('sm_oidc', { path: '/' })
+    entraAuth.debugLog('callback rejected due to invalid state', {
+      expectedState: tx && tx.state ? '[present]' : '[missing]',
+      receivedState: state ? '[present]' : '[missing]'
+    })
     return res.redirect('/ui/login.html?error=sso_invalid_state')
   }
   if (Date.now() - Number(tx.createdAt || 0) > 10 * 60 * 1000) {
     res.clearCookie('sm_oidc', { path: '/' })
+    entraAuth.debugLog('callback rejected because transaction expired', {
+      createdAt: tx.createdAt,
+      ageMs: Date.now() - Number(tx.createdAt || 0)
+    })
     return res.redirect('/ui/login.html?error=sso_expired')
   }
 
@@ -83,10 +98,26 @@ router.get('/auth/entra/callback', async (req, res) => {
     const grants = entraAuth.resolveGrants(claims, cfg)
     if (grants.error) {
       res.clearCookie('sm_oidc', { path: '/' })
+      entraAuth.debugLog('callback rejected by grant resolution', {
+        error: grants.error,
+        issuer: claims.iss || '',
+        sub: claims.sub || '',
+        email: claims.preferred_username || claims.email || '',
+        groups: Array.isArray(claims.groups) ? claims.groups : [],
+        strictMapping: cfg.strictMapping,
+        requireGroups: cfg.requireGroups,
+        mappingFile: process.env.AUTH_ENTRA_MAPPING_FILE || '',
+        hasInlineMapping: !!process.env.AUTH_ENTRA_GROUP_MAP_JSON
+      })
       return res.redirect('/ui/login.html?error=sso_mapping_denied')
     }
     if (!cfg.jitEnabled) {
       res.clearCookie('sm_oidc', { path: '/' })
+      entraAuth.debugLog('callback rejected because JIT is disabled', {
+        issuer: claims.iss || '',
+        sub: claims.sub || '',
+        email: claims.preferred_username || claims.email || ''
+      })
       return res.redirect('/ui/login.html?error=sso_jit_disabled')
     }
 
@@ -94,6 +125,11 @@ router.get('/auth/entra/callback', async (req, res) => {
     const email = claims.preferred_username || claims.email || ''
     if (!email) {
       res.clearCookie('sm_oidc', { path: '/' })
+      entraAuth.debugLog('callback rejected because email is missing', {
+        issuer: claims.iss || '',
+        sub: claims.sub || '',
+        groups: Array.isArray(claims.groups) ? claims.groups : []
+      })
       return res.redirect('/ui/login.html?error=sso_missing_email')
     }
 
@@ -101,6 +137,18 @@ router.get('/auth/entra/callback', async (req, res) => {
     const existingByExternal = rbac.getUsernameByExternalId(claims.iss || '', claims.sub || '')
     const existingByEmail = rbac.getUsernameByEmail(email)
     const targetUsername = existingByExternal || existingByEmail || baseUsername
+
+    entraAuth.debugLog('callback provisioning user', {
+      existingByExternal,
+      existingByEmail,
+      targetUsername,
+      role: grants.role,
+      domain: grants.domain,
+      functions: grants.functions,
+      email,
+      issuer: claims.iss || '',
+      sub: claims.sub || ''
+    })
 
     const user = await rbac.upsertExternalUser({
       username: targetUsername,
@@ -121,9 +169,28 @@ router.get('/auth/entra/callback', async (req, res) => {
     })
     res.cookie('sm_session', token, { httpOnly: true, sameSite: 'strict', path: '/' })
     res.clearCookie('sm_oidc', { path: '/' })
+    entraAuth.debugLog('callback completed successfully', {
+      username: user.username,
+      displayName: user.displayName || '',
+      role: user.role,
+      domain: user.domain,
+      functions: user.functions || []
+    })
+    // Log successful SSO login
+    await auditStore.append({
+      user: user.email,
+      action: 'login',
+      resource: 'user',
+      resourceId: user.username,
+      detail: `SSO login (Entra) | Role: ${user.role} | Domain: ${user.domain}`
+    })
     res.redirect('/ui/index.html')
   } catch (e) {
     res.clearCookie('sm_oidc', { path: '/' })
+    entraAuth.debugLog('callback failed with exception', {
+      message: e && e.message ? e.message : String(e),
+      stack: e && e.stack ? String(e.stack).split('\n').slice(0, 5).join(' | ') : ''
+    })
     res.redirect('/ui/login.html?error=sso_callback_failed')
   }
 })
@@ -188,6 +255,15 @@ router.post('/login', async (req, res) => {
   const token = signToken({ username: userRaw.username, role: userRaw.role, domain: userRaw.domain, functions })
   res.cookie('sm_session', token, { httpOnly: true, sameSite: 'strict', path: '/' })
 
+  // Log successful local login
+  await auditStore.append({
+    user: userRaw.email,
+    action: 'login',
+    resource: 'user',
+    resourceId: userRaw.username,
+    detail: `Local login${has2FA ? ' with 2FA' : ''} | Role: ${userRaw.role} | Domain: ${userRaw.domain}`
+  })
+
   // Nach Admin-Login: Demo-Reset-Flag löschen (Banner auf Login-Seite ausblenden)
   if (userRaw.role === 'admin' && fs.existsSync(FLAG_FILE)) {
     try { fs.unlinkSync(FLAG_FILE) } catch {}
@@ -196,7 +272,7 @@ router.post('/login', async (req, res) => {
   // Admin-Erstlogin: Demo-Sprache noch nicht gewählt?
   const needsDemoLang = userRaw.role === 'admin' && !fs.existsSync(DEMO_LANG_FILE)
 
-  return res.json({ username: userRaw.username, role: userRaw.role, domain: userRaw.domain, functions, has2FA, needsDemoLang })
+  return res.json({ username: userRaw.username, displayName: userRaw.displayName || '', role: userRaw.role, domain: userRaw.domain, functions, has2FA, needsDemoLang })
 })
 
 // Who am I
@@ -208,16 +284,37 @@ router.get('/whoami', (req, res) => {
   const has2FA = !!(user && user.totpSecret && user.totpSecret.length > 0 && user.totpVerified === true)
   // functions: JWT-Payload ist Source of Truth; falls user-Record neuere Funktionen hat, diese vorziehen
   const functions = (user && user.functions) ? user.functions : (sess.functions || [])
-  res.json({ ...sess, functions, has2FA })
+  const displayName = user && user.displayName ? user.displayName : (sess.displayName || '')
+  res.json({ ...sess, displayName, functions, has2FA })
 })
 
 // Logout — GET (Legacy) und POST (UI seit app.js fetch-Aufruf)
 // Die UI ruft fetch('/logout', { method: 'POST' }) auf. GET bleibt für Direktaufrufe.
-router.get('/logout', (req, res) => {
+router.get('/logout', async (req, res) => {
+  const sess = getSessionFromReq(req)
+  if (sess) {
+    await auditStore.append({
+      user: sess.username,
+      action: 'logout',
+      resource: 'user',
+      resourceId: sess.username,
+      detail: 'User logout'
+    })
+  }
   res.clearCookie('sm_session')
   res.json({ ok: true })
 })
-router.post('/logout', (req, res) => {
+router.post('/logout', async (req, res) => {
+  const sess = getSessionFromReq(req)
+  if (sess) {
+    await auditStore.append({
+      user: sess.username,
+      action: 'logout',
+      resource: 'user',
+      resourceId: sess.username,
+      detail: 'User logout'
+    })
+  }
   res.clearCookie('sm_session')
   res.json({ ok: true })
 })
