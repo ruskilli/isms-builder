@@ -157,3 +157,84 @@ describe('GET /logout', () => {
     expect(res.body.ok).toBe(true)
   })
 })
+
+// ─── Entra SSO (Hybrid) + JIT ───────────────────────────────────────────────
+
+describe('Entra SSO + JIT', () => {
+  afterEach(() => {
+    delete process.env.AUTH_ENTRA_ENABLED
+    delete process.env.AUTH_LOCAL_ENABLED
+    delete process.env.AUTH_ENTRA_CLIENT_ID
+    delete process.env.AUTH_ENTRA_CLIENT_SECRET
+    delete process.env.AUTH_ENTRA_TENANT_ID
+    delete process.env.AUTH_ENTRA_REDIRECT_URI
+    delete process.env.AUTH_ENTRA_GROUP_MAP_JSON
+    delete process.env.AUTH_ENTRA_TEST_CLAIMS_JSON
+    delete process.env.AUTH_ENTRA_JIT_SYNC_MODE
+    delete process.env.AUTH_ENTRA_STRICT_MAPPING
+  })
+
+  test('GET /auth/providers zeigt Hybrid-Provider korrekt an', async () => {
+    process.env.AUTH_ENTRA_ENABLED = 'true'
+    process.env.AUTH_LOCAL_ENABLED = 'true'
+
+    const res = await request(app).get('/auth/providers')
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual({ local: true, entra: true })
+  })
+
+  test('Callback legt JIT-User an, mappt Rechte und setzt Session-Cookie', async () => {
+    process.env.AUTH_ENTRA_ENABLED = 'true'
+    process.env.AUTH_LOCAL_ENABLED = 'true'
+    process.env.AUTH_ENTRA_CLIENT_ID = 'test-client-id'
+    process.env.AUTH_ENTRA_CLIENT_SECRET = 'test-client-secret'
+    process.env.AUTH_ENTRA_TENANT_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    process.env.AUTH_ENTRA_REDIRECT_URI = 'http://localhost/auth/entra/callback'
+    process.env.AUTH_ENTRA_JIT_SYNC_MODE = 'create-and-update'
+    process.env.AUTH_ENTRA_STRICT_MAPPING = 'true'
+    process.env.AUTH_ENTRA_GROUP_MAP_JSON = JSON.stringify({
+      '11111111-1111-1111-1111-111111111111': {
+        role: 'editor',
+        domain: 'IT',
+        functions: ['ciso']
+      }
+    })
+    process.env.AUTH_ENTRA_TEST_CLAIMS_JSON = JSON.stringify({
+      sub: 'entra-sub-001',
+      iss: 'https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0',
+      email: 'new.sso.user@test.local',
+      preferred_username: 'new.sso.user@test.local',
+      name: 'New SSO User',
+      groups: ['11111111-1111-1111-1111-111111111111']
+    })
+
+    const start = await request(app).get('/auth/entra/login')
+    expect(start.status).toBe(302)
+    const loc = start.headers.location || ''
+    const state = new URL(loc).searchParams.get('state')
+    expect(state).toBeTruthy()
+
+    const oidcCookie = (start.headers['set-cookie'] || []).find(c => c.startsWith('sm_oidc='))
+    expect(oidcCookie).toBeDefined()
+
+    const callback = await request(app)
+      .get(`/auth/entra/callback?code=fake-code&state=${encodeURIComponent(state)}`)
+      .set('Cookie', oidcCookie)
+
+    expect(callback.status).toBe(302)
+    expect(callback.headers.location).toBe('/ui/index.html')
+
+    const setCookies = callback.headers['set-cookie'] || []
+    const smSession = setCookies.find(c => c.startsWith('sm_session='))
+    expect(smSession).toBeDefined()
+
+    const sessionCookie = smSession.split(';')[0]
+    const whoami = await request(app).get('/whoami').set('Cookie', sessionCookie)
+    expect(whoami.status).toBe(200)
+    expect(whoami.body.username).toBe('new.sso.user')
+    expect(whoami.body.role).toBe('editor')
+    expect(whoami.body.domain).toBe('IT')
+    expect(Array.isArray(whoami.body.functions)).toBe(true)
+    expect(whoami.body.functions).toContain('ciso')
+  })
+})
